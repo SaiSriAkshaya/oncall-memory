@@ -1,0 +1,7 @@
+@"
+.env
+.venv/
+__pycache__/
+data/local_memory.json
+"@ | Out-File -Encoding utf8 .gitignore
+type .gitignore

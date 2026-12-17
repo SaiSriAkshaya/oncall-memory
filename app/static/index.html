@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>On-call Memory</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b2330;--mute:#667085;--line:#d9dee7;--accent:#0b6b5c;--warn:#a15c00}
+@media(prefers-color-scheme:dark){:root{--bg:#10151c;--card:#18202b;--ink:#e8edf4;--mute:#93a0b3;--line:#2a3646;--accent:#3fc2a8;--warn:#e0a24a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:20px}
+h1{font-size:1.5rem;margin:0 0 4px}p.sub{color:var(--mute);margin:0 0 16px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;color:var(--mute);font-size:.9rem}
+textarea,input{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+button{padding:9px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.chips button{font-size:.85rem;padding:5px 10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.panel h2{font-size:1rem;margin:0 0 8px}.panel.mem{border-color:var(--accent)}.panel.mem h2{color:var(--accent)}
+.out{white-space:pre-wrap;min-height:90px}
+.recalled{margin-top:12px;font-size:.85rem;color:var(--mute)}
+.recalled li{margin:4px 0}
+details{margin-top:18px}summary{cursor:pointer;font-weight:600}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}@media(max-width:720px){.row{grid-template-columns:1fr}}
+label.chk{display:flex;gap:8px;align-items:center;margin:6px 0}label.chk input{width:auto}
+#toast{color:var(--accent);margin-top:8px;min-height:1.2em}
+</style></head>
+<body><main>
+<h1>On-call Memory</h1>
+<p class="sub">Paste an alert. The right panel recalls past incidents; the left one doesn't.</p>
+<div class="bar"><span id="status">…</span><button id="seed">Load 12 past incidents</button><button id="insights">What has it learned?</button></div>
+<textarea id="alert" rows="3" placeholder="e.g. payments-api: Redis ReadTimeout spiking on /checkout, p99 4.2s"></textarea>
+<div class="chips" id="chips"></div>
+<button class="primary" id="go">Triage alert</button>
+<div class="grid">
+  <section class="panel"><h2>Without memory</h2><div class="out" id="no"></div></section>
+  <section class="panel mem"><h2>With memory</h2><div class="out" id="yes"></div>
+    <ul class="recalled" id="recalled"></ul></section>
+</div>
+<details><summary>Log what fixed it (this is how the agent improves)</summary>
+  <div class="row"><input id="svc" placeholder="Service, e.g. payments-api"><input id="rc" placeholder="Root cause"></div>
+  <input id="fix" placeholder="Fix applied">
+  <label class="chk"><input type="checkbox" id="worked" checked> The fix worked</label>
+  <button id="save">Save to memory</button><div id="toast"></div>
+</details>
+<details id="ins" hidden><summary>Learned patterns</summary><div class="out" id="insout"></div></details>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const SAMPLES=["payments-api: Redis ReadTimeout errors spiking on /checkout, p99 4.2s",
+"checkout-db: FATAL remaining connection slots are reserved",
+"search-api returning 503s and pods restarting, restart didn't help"];
+SAMPLES.forEach(s=>{const b=document.createElement('button');b.textContent=s.split(':')[0]+' sample';b.onclick=()=>$('alert').value=s;$('chips').appendChild(b)});
+async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{method:p.includes('seed')?'POST':'GET'});return r.json()}
+async function status(){const s=await api('/api/status');$('status').textContent=`Memory: ${s.memory} · LLM: ${s.llm?'Groq':'offline mode'}`}
+$('seed').onclick=async()=>{$('seed').disabled=true;const r=await api('/api/seed');$('seed').textContent=`Loaded ${r.seeded} incidents`;status()};
+$('go').onclick=async()=>{const a=$('alert').value.trim();if(!a)return;$('go').disabled=true;$('no').textContent=$('yes').textContent='Thinking…';
+try{const r=await api('/api/triage',{alert:a});$('no').textContent=r.without_memory;$('yes').textContent=r.with_memory;
+$('recalled').innerHTML='';r.memories.forEach(m=>{const li=document.createElement('li');li.textContent=m;$('recalled').appendChild(li)});
+if(!r.memories.length){$('recalled').textContent='No related incidents in memory yet. Load the past incidents first.'}}
+catch(e){$('no').textContent=$('yes').textContent='Request failed. Is the server running?'}$('go').disabled=false};
+$('save').onclick=async()=>{const body={service:$('svc').value,alert:$('alert').value,root_cause:$('rc').value,fix:$('fix').value,worked:$('worked').checked};
+if(!body.service||!body.alert||!body.fix){$('toast').textContent='Fill in the alert, service and fix first.';return}
+await api('/api/outcome',body);$('toast').textContent='Saved. Run a similar alert again to see the difference.'};
+$('insights').onclick=async()=>{$('ins').hidden=false;$('ins').open=true;$('insout').textContent='Thinking…';$('insout').textContent=(await api('/api/insights')).insights};
+status();
+</script></body></html>
